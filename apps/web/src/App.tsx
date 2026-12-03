@@ -30,7 +30,7 @@ const Library = lazy(() => import('./workouts').then((m) => ({ default: m.Librar
 const LiveWorkout = lazy(() => import('./workout').then((m) => ({ default: m.LiveWorkout })));
 const WorkoutHistory = lazy(() => import('./history').then((m) => ({ default: m.WorkoutHistory })));
 const SessionDetail = lazy(() => import('./history').then((m) => ({ default: m.SessionDetail })));
-const Progress = lazy(() => import('./history').then((m) => ({ default: m.Progress })));
+const Progress = lazy(() => import('./progress').then((m) => ({ default: m.Progress })));
 const SettingsPage = lazy(() => import('./settings').then((m) => ({ default: m.SettingsPage })));
 const navigation = [
   { to: '/', label: 'Home', icon: House },

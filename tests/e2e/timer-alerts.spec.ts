@@ -135,17 +135,16 @@ test('plays timer audio, recovers after reload and reports browser capabilities'
   await expect.poll(async () => (await stats()).audible).toBeGreaterThan(audibleBefore);
   const alarm = page.getByRole('alertdialog', { name: 'Rest complete' });
   await expect(alarm).toBeVisible();
-  expect((await stats()).loop).toBe(true);
+  expect((await stats()).loop).toBe(false);
   await page.screenshot({ path: `docs/screenshots/${testInfo.project.name}-timer-popup.png` });
   const otherTab = await page.context().newPage();
   await otherTab.goto('/');
-  await otherTab
-    .getByRole('alertdialog', { name: 'Rest complete' })
-    .getByRole('button', { name: 'Dismiss alarm', exact: true })
-    .click();
+  await expect(otherTab.getByRole('alertdialog', { name: 'Rest complete' })).toHaveCount(0);
+  await otherTab.close();
+  if (await alarm.isVisible())
+    await alarm.getByRole('button', { name: 'Dismiss alarm', exact: true }).click();
   await expect(alarm).toHaveCount(0);
   await expect.poll(async () => (await stats()).active).toBe(false);
-  await otherTab.close();
   if (browserName !== 'webkit') expect((await stats()).vibration).toBeGreaterThan(0);
 
   // Reload during a running break. A new document must reacquire sound permission.
@@ -182,7 +181,7 @@ test('plays timer audio, recovers after reload and reports browser capabilities'
   await alarm.getByRole('button', { name: 'Dismiss alarm', exact: true }).click();
   await expect.poll(async () => (await stats()).active).toBe(false);
 
-  // Visual alarms also work with both alert channels muted, across routes and reloads.
+  // Visual alarms work across routes; reopening an expired alarm stays quiet.
   const sessionUrl = page.url();
   await page.evaluate(async (settings) => {
     const { csrfToken } = await (await fetch('/api/auth/me')).json();
@@ -206,8 +205,7 @@ test('plays timer audio, recovers after reload and reports browser capabilities'
   await expect(alarm).toBeVisible();
   expect((await stats()).played).toBe(0);
   await page.reload();
-  await expect(alarm).toBeVisible();
-  await alarm.getByRole('button', { name: 'Dismiss alarm', exact: true }).click();
+  await expect(alarm).toHaveCount(0);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
   await expect(alarm).toHaveCount(0);

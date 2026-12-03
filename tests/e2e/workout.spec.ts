@@ -105,6 +105,12 @@ test('owner creates a split, logs a set, uses timer and finishes into history', 
   await page
     .getByRole('button', { name: 'Complete Incline Dumbbell Press set 1', exact: true })
     .click();
+  // The last working set no longer starts an unnecessary break. Start a rest
+  // explicitly here to exercise its pause/resume and adjustment controls.
+  await expect(page.getByRole('timer')).toHaveCount(0);
+  await page
+    .getByRole('button', { name: 'Start rest for Incline Dumbbell Press', exact: true })
+    .click();
   await expect(page.getByRole('timer')).toHaveText('00:30');
   const compactTimer = await page.getByRole('complementary', { name: 'Rest timer' }).boundingBox();
   expect(compactTimer!.height).toBeLessThanOrEqual(90);
@@ -168,8 +174,8 @@ test('owner creates a split, logs a set, uses timer and finishes into history', 
     page.getByRole('link', { name: new RegExp(`E2E ${testInfo.project.name}`) }),
   ).toBeVisible();
   await page.goto('/progress');
-  await expect(page.getByRole('heading', { name: 'Weight progression' })).toBeVisible();
-  await expect(page.getByRole('img', { name: /load:/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Strength', exact: true })).toBeVisible();
+  await expect(page.getByRole('img', { name: /Estimated 1RM/ })).toBeVisible();
   expect(errors).toEqual([]);
 });
 test('restores an offline workout after reload and synchronizes it on reconnect', async ({

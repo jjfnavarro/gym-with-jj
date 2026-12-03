@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { suggestedAlternative } from './exercise-options';
+export { suggestedAlternative, moveExercise, promoteStartedExercise } from './exercise-options';
 export const id = z.uuid();
 // getRandomValues remains available on local-network HTTP previews, where the
 // secure-context-only randomUUID method is absent. Both paths use secure entropy.
@@ -117,6 +119,7 @@ export const sessionExerciseSchema = z.object({
   id,
   exerciseId: id,
   name,
+  plannedName: z.string().max(120).default(''),
   primaryMuscle: name,
   equipment: z.enum(equipment),
   loadMode: z.enum(loadModes),
@@ -190,6 +193,22 @@ export const loginSchema = z.object({
   email: z.email().max(254),
   password: z.string().min(1).max(200),
 });
+export const bodyCheckInSchema = z.object({
+  id,
+  date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .refine((value) => {
+      const parsed = new Date(`${value}T00:00:00Z`);
+      return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+    }, 'Choose a valid date'),
+  weightKg: z.number().positive().max(1000),
+  appearance: z
+    .enum(['more-muscular', 'more-defined', 'no-change', 'less-defined', 'not-sure'])
+    .nullable()
+    .default(null),
+});
+export type BodyCheckIn = z.infer<typeof bodyCheckInSchema>;
 export const backupSchema = z.object({
   format: z.literal('gym-with-jj'),
   version: z.literal(1),
@@ -198,6 +217,7 @@ export const backupSchema = z.object({
   exercises: z.array(exerciseSchema).max(2000),
   splits: z.array(splitSchema).max(200),
   sessions: z.array(sessionSchema).max(20000),
+  bodyCheckIns: z.array(bodyCheckInSchema).max(10000).default([]),
 });
 export type Exercise = z.infer<typeof exerciseSchema>;
 export type Prescription = z.infer<typeof prescriptionSchema>;
@@ -214,6 +234,7 @@ export type Bootstrap = {
   exercises: Exercise[];
   splits: Split[];
   sessions: ServerSession[];
+  bodyCheckIns?: BodyCheckIn[];
 };
 export const defaults = settingsSchema.parse({});
 export function workoutProgress(session: Pick<Session, 'exercises'>) {
@@ -259,11 +280,12 @@ export function personalRecord(exercises: SessionExercise[]) {
     ...best,
     estimated1RM:
       best.loadMode === 'external' && best.reps <= 12
-        ? Math.round(best.weightKg * (1 + best.reps / 30) * 100) / 100
+        ? Math.round(best.weightKg * (best.reps === 1 ? 1 : 1 + best.reps / 30) * 100) / 100
         : null,
   };
 }
 export const timerSchema = z.object({
+  sessionId: id.nullable().default(null),
   endAt: z.number().nullable(),
   remainingMs: z.number().nonnegative(),
   durationMs: z.number().nonnegative(),
@@ -282,6 +304,7 @@ export const startTimer = (
   kind: TimerState['kind'] = 'set',
   nextExerciseId: string | null = null,
 ): TimerState => ({
+  sessionId: null,
   endAt: now + seconds * 1000,
   remainingMs: seconds * 1000,
   durationMs: seconds * 1000,
@@ -344,6 +367,7 @@ export function newSession(
         id: createId(),
         exerciseId: e.id,
         name: e.name,
+        plannedName: e.name,
         primaryMuscle: e.primaryMuscle,
         equipment: e.equipment,
         loadMode: e.loadMode,
@@ -353,7 +377,7 @@ export function newSession(
         exerciseRestSeconds:
           settings.restByMuscle[e.primaryMuscle]?.exerciseSeconds ?? settings.exerciseRestSeconds,
         notes: p.notes,
-        alternative: p.alternative,
+        alternative: p.alternative || suggestedAlternative(e, library),
         skipped: false,
         sets: Array.from({ length: p.sets + p.warmupSets }, (_, i) => {
           const prev = previous?.sets.filter((s) => !s.warmup && s.completed)[
@@ -398,6 +422,7 @@ export function restAfterSet(session: Session, exerciseId: string, setId: string
         name: next.name,
         nextExerciseId: next.id,
       };
+    return null;
   }
   return {
     kind: 'set' as const,

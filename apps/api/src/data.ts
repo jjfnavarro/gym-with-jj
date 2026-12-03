@@ -67,7 +67,7 @@ export async function saveSplit(tx: Prisma.TransactionClient, userId: string, sp
     });
 }
 export async function bootstrap(db: PrismaClient, userId: string) {
-  const [owner, settings, exercises, splits, sessions] = await Promise.all([
+  const [owner, settings, exercises, splits, sessions, bodyCheckIns] = await Promise.all([
     db.user.findUniqueOrThrow({
       where: { id: userId },
       select: { id: true, name: true, email: true },
@@ -84,6 +84,7 @@ export async function bootstrap(db: PrismaClient, userId: string) {
       include: sessionInclude,
       orderBy: { startedAt: 'desc' },
     }),
+    db.bodyCheckIn.findMany({ where: { userId }, orderBy: { date: 'asc' } }),
   ]);
   return {
     owner,
@@ -91,5 +92,11 @@ export async function bootstrap(db: PrismaClient, userId: string) {
     exercises,
     splits,
     sessions: sessions.map(serializeSession),
+    bodyCheckIns: bodyCheckIns.map((entry) => ({
+      id: entry.id,
+      date: entry.date,
+      weightKg: Number(entry.weightKg),
+      appearance: entry.appearance,
+    })),
   };
 }

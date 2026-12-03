@@ -1,5 +1,21 @@
 # Timer sound and vibration
 
+## Current behavior — 2 December 2026
+
+An active rest reaching zero in the foreground opens **Rest complete** and plays the bundled four-pulse sound **once**, when sound is enabled. The dialog remains until dismissed; exercise breaks also offer Next exercise. Sound and vibration are independent. Outside taps do not dismiss the dialog.
+
+Opening the app, changing routes, restoring an expired timer, or returning after rest elapsed while the app was hidden stays quiet. Completed timers are removed from storage, deadlines are deduplicated, and timers belonging to a completed or abandoned workout are cleared. Finishing the last exercise does not start an unnecessary rest.
+
+Sound is primed only by timer-related taps using the same HTML audio element. A running timer restored after reload offers Enable timer sound; blocked expiry playback offers Play sound. Settings > Test sound explicitly plays one cycle. There is no global click handler priming audio on unrelated controls.
+
+For a locked or suspended iPhone, use the installed PWA's background push setup in [BACKGROUND-ALERTS.md](BACKGROUND-ALERTS.md). Returning to the app does not replay audio for an elapsed break. Notification permission, Silent mode and Focus settings still govern Lock Screen alerts.
+
+Browser regressions cover native playback at expiry, one-cycle playback, silent restoration, returning after hidden expiry, permission after reload, retry, muted visual alerts and cross-tab behavior. Physical iPhone sound and APNs delivery require a device check.
+
+## Historical November implementation
+
+The repeating alarms and pop-ups restored after reload described below were intentionally replaced by the December behavior above. They are no longer acceptance criteria.
+
 Background push was added on 14 November 2026. Installed iPhone users can now opt into server-scheduled Lock Screen notifications. See [BACKGROUND-ALERTS.md](BACKGROUND-ALERTS.md) for setup, sound limitations and the physical-phone test. The browser audio and visual-alarm behavior described below still applies inside the app.
 
 Updated 12 November 2026 after an iPhone Safari report of silent timer expiry.

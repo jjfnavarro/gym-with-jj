@@ -23,6 +23,7 @@ import {
   splitSchema,
   equipment,
   loadModes,
+  suggestedAlternative,
   type Split,
   type SplitDay,
   type Exercise,
@@ -759,6 +760,10 @@ export function Library() {
             <div>
               <span className="eyebrow">{e.primaryMuscle}</span>
               <h3>{e.name}</h3>
+              <small className="muted">
+                Alternative:{' '}
+                {suggestedAlternative(e, data.exercises) || 'Choose one in your workout'}
+              </small>
               <p>
                 {e.equipment} · {e.loadMode.replaceAll('-', ' ')}
               </p>

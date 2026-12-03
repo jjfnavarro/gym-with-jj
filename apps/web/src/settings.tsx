@@ -82,6 +82,7 @@ export function SettingsPage() {
       settings: data.settings,
       exercises: data.exercises,
       splits: data.splits,
+      bodyCheckIns: data.bodyCheckIns ?? [],
       sessions: rows
         .map((r) => r.data)
         .filter((s) => s.status === 'completed' || s.status === 'abandoned'),
@@ -210,7 +211,7 @@ export function SettingsPage() {
                 <Volume2 size={20} />
                 <span>
                   <strong>Rest timer sound</strong>
-                  <small>Repeat the alarm until dismissed</small>
+                  <small>Play once when an active rest timer ends</small>
                 </span>
               </div>
               <input

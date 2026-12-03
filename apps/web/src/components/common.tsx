@@ -79,6 +79,7 @@ export function Confirm({
         }}
         title={title}
         description={description}
+        dismissOnOutside={variant !== 'destructive'}
       >
         {error && (
           <p role="alert" className="field-error">

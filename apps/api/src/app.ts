@@ -17,6 +17,7 @@ import {
   settingsSchema,
   syncSchema,
   backupSchema,
+  bodyCheckInSchema,
   id,
   type Settings,
 } from '@gym/shared';
@@ -183,6 +184,38 @@ export function createApp(
     res.clearCookie(cookieName, cookieOptions).status(204).end();
   });
   app.get('/api/bootstrap', async (req, res) => res.json(await bootstrap(db, auth(req).ownerId)));
+  app.put('/api/body-check-ins', async (req, res) => {
+    const entry = bodyCheckInSchema.parse(req.body);
+    const userId = auth(req).ownerId;
+    const prefs = await db.userSettings.findUniqueOrThrow({ where: { userId } });
+    const timezone = settingsSchema.parse(prefs.preferences).timezone;
+    const today = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    if (entry.date > today) throw new HttpError(400, 'Choose today or an earlier date.');
+    const existing = await db.bodyCheckIn.findUnique({ where: { id: entry.id } });
+    if (existing && existing.userId !== userId) throw new HttpError(403, 'Access denied');
+    const saved = await db.bodyCheckIn.upsert({
+      where: { userId_date: { userId, date: entry.date } },
+      create: { ...entry, userId },
+      update: { weightKg: entry.weightKg, appearance: entry.appearance },
+    });
+    res.json({
+      id: saved.id,
+      date: saved.date,
+      weightKg: Number(saved.weightKg),
+      appearance: saved.appearance,
+    });
+  });
+  app.delete('/api/body-check-ins/:id', async (req, res) => {
+    await db.bodyCheckIn.deleteMany({
+      where: { id: id.parse(req.params.id), userId: auth(req).ownerId },
+    });
+    res.status(204).end();
+  });
   app.put('/api/settings', async (req, res) => {
     const settings = settingsSchema.parse(req.body);
     if (
@@ -363,6 +396,15 @@ export function createApp(
             data: { ...sessionData(session), userId, lastMutationId: randomUUID() },
           });
           count++;
+        }
+        for (const entry of backup.bodyCheckIns) {
+          const existing = await tx.bodyCheckIn.findUnique({ where: { id: entry.id } });
+          if (existing && existing.userId !== userId) throw new HttpError(403, 'Access denied');
+          await tx.bodyCheckIn.upsert({
+            where: { userId_date: { userId, date: entry.date } },
+            create: { ...entry, userId },
+            update: {},
+          });
         }
         return count;
       },

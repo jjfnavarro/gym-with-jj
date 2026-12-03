@@ -175,9 +175,9 @@ test('synchronizes enabled rest alerts across start, pause, resume, skip and rel
       ),
     );
     await page.reload();
-    await expect(
-      page.getByRole('alertdialog', { name: 'Rest complete', exact: true }),
-    ).toBeVisible();
+    await expect(page.getByRole('alertdialog', { name: 'Rest complete', exact: true })).toHaveCount(
+      0,
+    );
     expect(requests).toHaveLength(count);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
       true,

@@ -18,6 +18,18 @@ model User {
   exercises Exercise[]
   workouts WorkoutSession[]
   pushSubscriptions PushSubscription[]
+  bodyCheckIns BodyCheckIn[]
+}
+model BodyCheckIn {
+  id String @id @db.Uuid
+  userId String @db.Uuid
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  date String
+  weightKg Decimal @db.Decimal(7,3)
+  appearance String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  @@unique([userId,date])
 }
 model PushCredentials {
   id String @id
@@ -155,6 +167,7 @@ model WorkoutSessionExercise {
   exerciseId String @db.Uuid
   position Int
   name String
+  plannedName String @default("")
   primaryMuscle String
   equipment String
   loadMode String

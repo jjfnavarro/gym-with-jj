@@ -1,4 +1,17 @@
 import { useState, useEffect, useRef } from 'react';
+import {
+  DndContext,
+  closestCenter,
+  PointerSensor,
+  KeyboardSensor,
+  useSensor,
+  useSensors,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  verticalListSortingStrategy,
+  sortableKeyboardCoordinates,
+} from '@dnd-kit/sortable';
 import { Link, useNavigate, useParams, useLocation } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -22,6 +35,9 @@ import {
   createId,
   restAfterSet,
   elapsedMs,
+  suggestedAlternative,
+  moveExercise,
+  promoteStartedExercise,
   toDisplayWeight,
   toKg,
   type Session,
@@ -35,6 +51,7 @@ import { Button } from './components/ui/button';
 import { Confirm, Empty, Field } from './components/common';
 import { NumberInput, RestMinutesInput, AutosaveTextarea } from './components/autosave-input';
 import { restMinutes } from './rest';
+import { SortableExerciseCard, ExerciseDetailsEditor } from './components/exercise-editing';
 export function LiveWorkout() {
   const { id } = useParams();
   const { rows, data, run, notice } = useApp();
@@ -53,6 +70,13 @@ export function LiveWorkout() {
   const [error, setError] = useState('');
   const [editingSets, setEditingSets] = useState<Set<string>>(() => new Set());
   const setLocks = useRef(new Set<string>());
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+      scrollBehavior: 'auto',
+    }),
+  );
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
@@ -98,6 +122,63 @@ export function LiveWorkout() {
       ...e,
       sets: e.sets.map((s) => (s.id === sid ? { ...s, ...patch } : s)),
     }));
+  const renameExercise = (
+    exercise: SessionExercise,
+    patch: Pick<SessionExercise, 'name' | 'alternative' | 'equipment' | 'loadMode'>,
+  ) =>
+    editExercise(exercise.id, (current) => {
+      const changed =
+        patch.name !== current.name ||
+        patch.equipment !== current.equipment ||
+        patch.loadMode !== current.loadMode;
+      if (changed && current.sets.some((set) => set.completed))
+        throw new Error('Undo logged sets before changing the exercise.');
+      const known =
+        data.exercises.find(
+          (entry) =>
+            entry.name.toLowerCase() === patch.name.toLowerCase() &&
+            entry.equipment === patch.equipment &&
+            entry.loadMode === patch.loadMode,
+        ) ??
+        rows
+          .flatMap((entry) => entry.data.exercises)
+          .find(
+            (entry) =>
+              entry.name.toLowerCase() === patch.name.toLowerCase() &&
+              entry.equipment === patch.equipment &&
+              entry.loadMode === patch.loadMode,
+          );
+      return {
+        ...current,
+        ...patch,
+        plannedName: current.plannedName || current.name,
+        exerciseId: changed
+          ? ((known && 'exerciseId' in known ? known.exerciseId : known?.id) ?? createId())
+          : current.exerciseId,
+        sets: changed
+          ? current.sets.map((set) => ({ ...set, weightKg: 0, reps: current.repMin }))
+          : current.sets,
+      };
+    });
+  const useAlternative = async (exercise: SessionExercise, alternative: string) => {
+    const known = data.exercises.find(
+      (entry) => entry.name.toLowerCase() === alternative.toLowerCase(),
+    );
+    const gear =
+      known?.equipment ??
+      (alternative.includes('Dumbbell')
+        ? 'Dumbbell'
+        : alternative.includes('Cable')
+          ? 'Cable'
+          : exercise.equipment);
+    const success = await renameExercise(exercise, {
+      name: known?.name ?? alternative,
+      alternative: exercise.name,
+      equipment: gear,
+      loadMode: known?.loadMode ?? exercise.loadMode,
+    });
+    if (success) timer.clear();
+  };
   const finish = async () => {
     await updateLocal(session.id, (s) => ({
       ...s,
@@ -220,322 +301,426 @@ export function LiveWorkout() {
           All working sets completed.
         </div>
       )}
-      <div className="live-exercises">
-        {session.exercises.map((exercise, index) => {
-          const previous = previousFor(exercise);
-          const done =
-            exercise.sets.filter((s) => !s.warmup).every((s) => s.completed) &&
-            exercise.sets.some((s) => !s.warmup);
-          let workingIndex = 0;
-          return (
-            <section
-              key={exercise.id}
-              id={`exercise-${exercise.id}`}
-              className={`card live-exercise ${exercise.skipped ? 'skipped' : ''} ${done ? 'exercise-done' : ''}`}
-              data-editing-sets={editingSets.has(exercise.id)}
-            >
-              <div className="exercise-heading">
-                <span className={`exercise-number ${done ? 'done' : ''}`}>
-                  {done ? <Check size={20} /> : String(index + 1).padStart(2, '0')}
-                </span>
-                <div>
-                  <span className="eyebrow">
-                    {exercise.primaryMuscle} · {exercise.equipment}
-                  </span>
-                  <h2>{exercise.name}</h2>
-                  <p>
-                    Target: {exercise.sets.filter((s) => !s.warmup).length} sets × {exercise.repMin}
-                    –{exercise.repMax} reps{' '}
-                    <span className="target-rest">
-                      <Timer size={13} />
-                      {restMinutes(exercise.restSeconds)} min rest
-                    </span>
-                  </p>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="icon"
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        onDragEnd={({ active, over }) => {
+          if (over && active.id !== over.id && session.status !== 'paused')
+            void run(async () => {
+              const updated = await updateLocal(session.id, (current) =>
+                moveExercise(current, String(active.id), String(over.id)),
+              );
+              timer.updateNextExercise(
+                updated.exercises.find(
+                  (entry) =>
+                    !entry.skipped && entry.sets.some((set) => !set.warmup && !set.completed),
+                ) ?? null,
+              );
+            });
+        }}
+      >
+        <SortableContext
+          items={session.exercises.map((entry) => entry.id)}
+          strategy={verticalListSortingStrategy}
+        >
+          <div className="live-exercises">
+            {session.exercises.map((exercise, index) => {
+              const previous = previousFor(exercise);
+              const done =
+                exercise.sets.filter((s) => !s.warmup).every((s) => s.completed) &&
+                exercise.sets.some((s) => !s.warmup);
+              let workingIndex = 0;
+              const alternative =
+                exercise.alternative || suggestedAlternative(exercise, data.exercises);
+              return (
+                <SortableExerciseCard
+                  key={exercise.id}
+                  exercise={exercise}
                   disabled={session.status === 'paused'}
-                  aria-label={
-                    exercise.skipped ? `Restore ${exercise.name}` : `Skip ${exercise.name}`
-                  }
-                  onClick={() =>
-                    void editExercise(exercise.id, (e) => ({ ...e, skipped: !e.skipped }))
-                  }
+                  className={`card live-exercise ${exercise.skipped ? 'skipped' : ''} ${done ? 'exercise-done' : ''}`}
+                  editing={editingSets.has(exercise.id)}
                 >
-                  {exercise.skipped ? <Undo2 size={19} /> : <SkipForward size={19} />}
-                </Button>
-              </div>
-              {exercise.notes && <p className="exercise-note">{exercise.notes}</p>}
-              {exercise.alternative && (
-                <p className="exercise-alternative">Alternative: {exercise.alternative}</p>
-              )}
-              {exercise.loadMode !== 'external' && (
-                <p className="load-mode-note">
-                  {exercise.loadMode === 'assistance'
-                    ? 'Log assistance weight. Less assistance = stronger.'
-                    : exercise.loadMode === 'weighted-bodyweight'
-                      ? 'Log added external load only. Bodyweight is not included.'
-                      : 'Bodyweight movement. Track reps; external load stays at zero.'}
-                </p>
-              )}
-              {exercise.skipped ? (
-                <div className="skipped-note">
-                  Skipped. Restore to include it in workout progress.
-                </div>
-              ) : (
-                <>
-                  <div className="set-table" role="group" aria-label={`${exercise.name} sets`}>
-                    <div className="set-table-heading">
-                      <span>SET</span>
-                      <span>PREVIOUS</span>
-                      <span>
-                        {exercise.loadMode === 'assistance' ? 'ASSIST' : 'WEIGHT'} (
-                        {session.unit.toUpperCase()})
-                      </span>
-                      <span>REPS</span>
-                      <span>DONE</span>
-                      <span />
-                    </div>
-                    {exercise.sets.map((set, setIndex) => {
-                      const previousSet = previous?.sets.filter((s) => !s.warmup && s.completed)[
-                        workingIndex
-                      ];
-                      const label = set.warmup ? 'W' : String(++workingIndex);
-                      return (
-                        <div
-                          className={`set-row ${set.completed ? 'set-completed' : ''}`}
-                          key={set.id}
-                        >
-                          <span
-                            className="set-label"
-                            title={set.warmup ? 'Warm-up set' : `Working set ${label}`}
-                          >
-                            {label}
+                  {(dragHandle) => (
+                    <>
+                      <div className="exercise-heading">
+                        <span className={`exercise-number ${done ? 'done' : ''}`}>
+                          {done ? <Check size={20} /> : String(index + 1).padStart(2, '0')}
+                        </span>
+                        <div>
+                          <span className="eyebrow">
+                            {exercise.primaryMuscle} · {exercise.equipment}
                           </span>
-                          <span className="previous-value">
-                            {previousSet
-                              ? `${toDisplayWeight(previousSet.weightKg, session.unit)} × ${previousSet.reps}`
-                              : '—'}
-                          </span>
-                          <NumberInput
-                            type="number"
-                            inputMode="decimal"
-                            step="0.1"
-                            min="0"
-                            max={toDisplayWeight(2000, session.unit)}
-                            aria-label={`${exercise.name} set ${setIndex + 1} weight`}
-                            disabled={
-                              session.status === 'paused' || exercise.loadMode === 'bodyweight'
-                            }
-                            value={toDisplayWeight(set.weightKg, session.unit)}
-                            placeholder="0"
-                            onValueChange={(value) =>
-                              void editSet(exercise.id, set.id, {
-                                weightKg: toKg(value, session.unit),
-                              })
-                            }
-                          />
-                          <NumberInput
-                            type="number"
-                            inputMode="numeric"
-                            min="0"
-                            max="500"
-                            step="1"
-                            aria-label={`${exercise.name} set ${setIndex + 1} reps`}
-                            disabled={session.status === 'paused'}
-                            value={set.reps}
-                            placeholder="0"
-                            onValueChange={(value) =>
-                              void editSet(exercise.id, set.id, { reps: value })
-                            }
-                          />
-                          <button
-                            className={`set-check ${set.completed ? 'checked' : ''}`}
-                            disabled={session.status === 'paused'}
-                            aria-label={`${set.completed ? 'Undo' : 'Complete'} ${exercise.name} set ${setIndex + 1}`}
-                            aria-pressed={set.completed}
-                            onClick={async () => {
-                              if (setLocks.current.has(set.id)) return;
-                              setLocks.current.add(set.id);
-                              timer.unlock();
-                              try {
-                                setError('');
-                                const completing = !set.completed;
-                                const saved = await updateLocal(session.id, (s) => ({
-                                  ...s,
-                                  exercises: s.exercises.map((e) =>
-                                    e.id === exercise.id
-                                      ? {
-                                          ...e,
-                                          sets: e.sets.map((x) =>
-                                            x.id === set.id ? { ...x, completed: completing } : x,
-                                          ),
-                                        }
-                                      : e,
-                                  ),
-                                }));
-                                if (completing) {
-                                  const rest = restAfterSet(saved, exercise.id, set.id);
-                                  if (rest)
-                                    timer.start(
-                                      rest.seconds,
-                                      rest.name,
-                                      rest.kind,
-                                      rest.nextExerciseId,
-                                    );
-                                } else timer.clear();
-                              } catch (e) {
-                                setError(
-                                  (e as Error).message.includes('reps')
-                                    ? 'Enter at least one rep before completing this set.'
-                                    : (e as Error).message,
-                                );
-                              } finally {
-                                setLocks.current.delete(set.id);
-                              }
-                            }}
-                          >
-                            <Check size={22} />
-                          </button>
-                          <Confirm
-                            className="remove-set"
-                            variant="ghost"
-                            title="Remove this set?"
-                            description="This removes the set and its entered values, and updates workout progress. Completed sets must be undone first."
-                            disabled={set.completed || session.status === 'paused'}
-                            onConfirm={() =>
-                              updateLocal(session.id, (s) => ({
-                                ...s,
-                                exercises: s.exercises.map((e) =>
-                                  e.id === exercise.id
-                                    ? { ...e, sets: e.sets.filter((x) => x.id !== set.id) }
-                                    : e,
-                                ),
-                              }))
-                            }
-                          >
-                            <Trash2 size={15} />
-                            <span className="sr-only">{`Remove ${exercise.name} set ${setIndex + 1}`}</span>
-                          </Confirm>
+                          <h2>{exercise.name}</h2>
+                          <div className="exercise-alternative-line">
+                            <small>
+                              {alternative
+                                ? `Alternative: ${alternative}`
+                                : 'Add an alternative in Edit sets'}
+                            </small>
+                            {alternative && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={
+                                  session.status === 'paused' ||
+                                  exercise.sets.some((set) => set.completed)
+                                }
+                                onClick={() => void useAlternative(exercise, alternative)}
+                              >
+                                Use alternative
+                              </Button>
+                            )}
+                          </div>
+                          <p>
+                            Target: {exercise.sets.filter((s) => !s.warmup).length} sets ×{' '}
+                            {exercise.repMin}–{exercise.repMax} reps{' '}
+                            <span className="target-rest">
+                              <Timer size={13} />
+                              {restMinutes(exercise.restSeconds)} min rest
+                            </span>
+                          </p>
                         </div>
-                      );
-                    })}
-                  </div>
-                  <div className="exercise-bottom">
-                    <div className="add-set-buttons">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="add-working-set-button"
-                        disabled={session.status === 'paused' || exercise.sets.length >= 50}
-                        onClick={() =>
-                          void editExercise(exercise.id, (e) => ({
-                            ...e,
-                            sets: [
-                              ...e.sets,
-                              {
-                                id: createId(),
-                                weightKg: e.sets.at(-1)?.weightKg ?? 0,
-                                reps: exercise.repMin,
-                                completed: false,
-                                warmup: false,
-                              },
-                            ],
-                          }))
-                        }
-                      >
-                        <Plus size={16} />
-                        Add set
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="warmup-set-button"
-                        disabled={session.status === 'paused' || exercise.sets.length >= 50}
-                        onClick={() =>
-                          void editExercise(exercise.id, (e) => ({
-                            ...e,
-                            sets: [
-                              ...e.sets,
-                              {
-                                id: createId(),
-                                weightKg: 0,
-                                reps: exercise.repMin,
-                                completed: false,
-                                warmup: true,
-                              },
-                            ],
-                          }))
-                        }
-                      >
-                        <Plus size={15} />
-                        Warm-up
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="manage-sets-button"
-                        aria-label={`${editingSets.has(exercise.id) ? 'Done editing' : 'Edit sets for'} ${exercise.name}`}
-                        aria-pressed={editingSets.has(exercise.id)}
-                        onClick={() =>
-                          setEditingSets((current) => {
-                            const next = new Set(current);
-                            if (next.has(exercise.id)) next.delete(exercise.id);
-                            else next.add(exercise.id);
-                            return next;
-                          })
-                        }
-                      >
-                        <SlidersHorizontal size={16} />
-                        <span>{editingSets.has(exercise.id) ? 'Done editing' : 'Edit sets'}</span>
-                      </Button>
-                    </div>
-                    <label className="inline-rest">
-                      <Timer size={15} />
-                      <span className="inline-rest-label">Between sets</span>
-                      <RestMinutesInput
-                        aria-label={`Rest minutes for ${exercise.name}`}
-                        disabled={session.status === 'paused'}
-                        seconds={exercise.restSeconds}
-                        onSecondsChange={(value) =>
-                          void editExercise(exercise.id, (x) => ({
-                            ...x,
-                            restSeconds: value,
-                          }))
-                        }
-                      />
-                      min{' '}
-                      <button
-                        className="icon-button"
-                        aria-label={`Start rest for ${exercise.name}`}
-                        onClick={() => timer.start(exercise.restSeconds, exercise.name)}
-                      >
-                        <Play size={15} />
-                      </button>
-                    </label>
-                    <label className="inline-rest">
-                      <span className="inline-rest-label">Before next exercise</span>
-                      <RestMinutesInput
-                        aria-label={`Exercise rest minutes for ${exercise.name}`}
-                        disabled={session.status === 'paused'}
-                        seconds={exercise.exerciseRestSeconds}
-                        onSecondsChange={(value) =>
-                          void editExercise(exercise.id, (e) => ({
-                            ...e,
-                            exerciseRestSeconds: value,
-                          }))
-                        }
-                      />
-                      min
-                    </label>
-                  </div>
-                </>
-              )}
-            </section>
-          );
-        })}
-      </div>
+                        {dragHandle}
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          disabled={session.status === 'paused'}
+                          aria-label={
+                            exercise.skipped ? `Restore ${exercise.name}` : `Skip ${exercise.name}`
+                          }
+                          onClick={() =>
+                            void editExercise(exercise.id, (e) => ({ ...e, skipped: !e.skipped }))
+                          }
+                        >
+                          {exercise.skipped ? <Undo2 size={19} /> : <SkipForward size={19} />}
+                        </Button>
+                      </div>
+                      {exercise.notes && <p className="exercise-note">{exercise.notes}</p>}
+                      {editingSets.has(exercise.id) && (
+                        <ExerciseDetailsEditor
+                          key={`${exercise.id}:${exercise.name}`}
+                          exercise={{ ...exercise, alternative }}
+                          disabled={session.status === 'paused'}
+                          onSave={async (patch) => {
+                            const saved = await renameExercise(exercise, patch);
+                            if (saved) {
+                              if (
+                                patch.name !== exercise.name ||
+                                patch.loadMode !== exercise.loadMode ||
+                                patch.equipment !== exercise.equipment
+                              )
+                                timer.clear();
+                              notice('Exercise updated');
+                            }
+                            return saved;
+                          }}
+                        />
+                      )}
+                      {exercise.loadMode !== 'external' && (
+                        <p className="load-mode-note">
+                          {exercise.loadMode === 'assistance'
+                            ? 'Log assistance weight. Less assistance = stronger.'
+                            : exercise.loadMode === 'weighted-bodyweight'
+                              ? 'Log added external load only. Bodyweight is not included.'
+                              : 'Bodyweight movement. Track reps; external load stays at zero.'}
+                        </p>
+                      )}
+                      {exercise.skipped ? (
+                        <div className="skipped-note">
+                          Skipped. Restore to include it in workout progress.
+                        </div>
+                      ) : (
+                        <>
+                          <div
+                            className="set-table"
+                            role="group"
+                            aria-label={`${exercise.name} sets`}
+                          >
+                            <div className="set-table-heading">
+                              <span>SET</span>
+                              <span>PREVIOUS</span>
+                              <span>
+                                {exercise.loadMode === 'assistance' ? 'ASSIST' : 'WEIGHT'} (
+                                {session.unit.toUpperCase()})
+                              </span>
+                              <span>REPS</span>
+                              <span>DONE</span>
+                              <span />
+                            </div>
+                            {exercise.sets.map((set, setIndex) => {
+                              const previousSet = previous?.sets.filter(
+                                (s) => !s.warmup && s.completed,
+                              )[workingIndex];
+                              const label = set.warmup ? 'W' : String(++workingIndex);
+                              return (
+                                <div
+                                  className={`set-row ${set.completed ? 'set-completed' : ''}`}
+                                  key={set.id}
+                                >
+                                  <span
+                                    className="set-label"
+                                    title={set.warmup ? 'Warm-up set' : `Working set ${label}`}
+                                  >
+                                    {label}
+                                  </span>
+                                  <span className="previous-value">
+                                    {previousSet
+                                      ? `${toDisplayWeight(previousSet.weightKg, session.unit)} × ${previousSet.reps}`
+                                      : '—'}
+                                  </span>
+                                  <NumberInput
+                                    type="number"
+                                    inputMode="decimal"
+                                    step="0.1"
+                                    min="0"
+                                    max={toDisplayWeight(2000, session.unit)}
+                                    aria-label={`${exercise.name} set ${setIndex + 1} weight`}
+                                    disabled={
+                                      session.status === 'paused' ||
+                                      exercise.loadMode === 'bodyweight'
+                                    }
+                                    value={toDisplayWeight(set.weightKg, session.unit)}
+                                    placeholder="0"
+                                    onValueChange={(value) =>
+                                      void editSet(exercise.id, set.id, {
+                                        weightKg: toKg(value, session.unit),
+                                      })
+                                    }
+                                  />
+                                  <NumberInput
+                                    type="number"
+                                    inputMode="numeric"
+                                    min="0"
+                                    max="500"
+                                    step="1"
+                                    aria-label={`${exercise.name} set ${setIndex + 1} reps`}
+                                    disabled={session.status === 'paused'}
+                                    value={set.reps}
+                                    placeholder="0"
+                                    onValueChange={(value) =>
+                                      void editSet(exercise.id, set.id, { reps: value })
+                                    }
+                                  />
+                                  <button
+                                    className={`set-check ${set.completed ? 'checked' : ''}`}
+                                    disabled={session.status === 'paused'}
+                                    aria-label={`${set.completed ? 'Undo' : 'Complete'} ${exercise.name} set ${setIndex + 1}`}
+                                    aria-pressed={set.completed}
+                                    onClick={async () => {
+                                      if (setLocks.current.has(set.id)) return;
+                                      setLocks.current.add(set.id);
+                                      timer.unlock();
+                                      try {
+                                        setError('');
+                                        const completing = !set.completed;
+                                        const saved = await updateLocal(session.id, (s) => {
+                                          const updated = {
+                                            ...s,
+                                            exercises: s.exercises.map((e) =>
+                                              e.id === exercise.id
+                                                ? {
+                                                    ...e,
+                                                    sets: e.sets.map((x) =>
+                                                      x.id === set.id
+                                                        ? { ...x, completed: completing }
+                                                        : x,
+                                                    ),
+                                                  }
+                                                : e,
+                                            ),
+                                          };
+                                          return completing &&
+                                            !set.warmup &&
+                                            !exercise.sets.some(
+                                              (entry) => entry.completed && !entry.warmup,
+                                            )
+                                            ? promoteStartedExercise(updated, exercise.id)
+                                            : updated;
+                                        });
+                                        if (completing) {
+                                          if (
+                                            saved.exercises.findIndex(
+                                              (entry) => entry.id === exercise.id,
+                                            ) < index
+                                          )
+                                            requestAnimationFrame(() =>
+                                              document
+                                                .getElementById(`exercise-${exercise.id}`)
+                                                ?.scrollIntoView({
+                                                  block: 'start',
+                                                  behavior: matchMedia(
+                                                    '(prefers-reduced-motion: reduce)',
+                                                  ).matches
+                                                    ? 'instant'
+                                                    : 'smooth',
+                                                }),
+                                            );
+                                          const rest = restAfterSet(saved, exercise.id, set.id);
+                                          if (rest)
+                                            timer.start(
+                                              rest.seconds,
+                                              rest.name,
+                                              rest.kind,
+                                              rest.nextExerciseId,
+                                            );
+                                        } else timer.clear();
+                                      } catch (e) {
+                                        setError(
+                                          (e as Error).message.includes('reps')
+                                            ? 'Enter at least one rep before completing this set.'
+                                            : (e as Error).message,
+                                        );
+                                      } finally {
+                                        setLocks.current.delete(set.id);
+                                      }
+                                    }}
+                                  >
+                                    <Check size={22} />
+                                  </button>
+                                  <Confirm
+                                    className="remove-set"
+                                    variant="ghost"
+                                    title="Remove this set?"
+                                    description="This removes the set and its entered values, and updates workout progress. Completed sets must be undone first."
+                                    disabled={set.completed || session.status === 'paused'}
+                                    onConfirm={() =>
+                                      updateLocal(session.id, (s) => ({
+                                        ...s,
+                                        exercises: s.exercises.map((e) =>
+                                          e.id === exercise.id
+                                            ? { ...e, sets: e.sets.filter((x) => x.id !== set.id) }
+                                            : e,
+                                        ),
+                                      }))
+                                    }
+                                  >
+                                    <Trash2 size={15} />
+                                    <span className="sr-only">{`Remove ${exercise.name} set ${setIndex + 1}`}</span>
+                                  </Confirm>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div className="exercise-bottom">
+                            <div className="add-set-buttons">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="add-working-set-button"
+                                disabled={session.status === 'paused' || exercise.sets.length >= 50}
+                                onClick={() =>
+                                  void editExercise(exercise.id, (e) => ({
+                                    ...e,
+                                    sets: [
+                                      ...e.sets,
+                                      {
+                                        id: createId(),
+                                        weightKg: e.sets.at(-1)?.weightKg ?? 0,
+                                        reps: exercise.repMin,
+                                        completed: false,
+                                        warmup: false,
+                                      },
+                                    ],
+                                  }))
+                                }
+                              >
+                                <Plus size={16} />
+                                Add set
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="warmup-set-button"
+                                disabled={session.status === 'paused' || exercise.sets.length >= 50}
+                                onClick={() =>
+                                  void editExercise(exercise.id, (e) => ({
+                                    ...e,
+                                    sets: [
+                                      ...e.sets,
+                                      {
+                                        id: createId(),
+                                        weightKg: 0,
+                                        reps: exercise.repMin,
+                                        completed: false,
+                                        warmup: true,
+                                      },
+                                    ],
+                                  }))
+                                }
+                              >
+                                <Plus size={15} />
+                                Warm-up
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="manage-sets-button"
+                                aria-label={`${editingSets.has(exercise.id) ? 'Done editing' : 'Edit sets for'} ${exercise.name}`}
+                                aria-pressed={editingSets.has(exercise.id)}
+                                onClick={() =>
+                                  setEditingSets((current) => {
+                                    const next = new Set(current);
+                                    if (next.has(exercise.id)) next.delete(exercise.id);
+                                    else next.add(exercise.id);
+                                    return next;
+                                  })
+                                }
+                              >
+                                <SlidersHorizontal size={16} />
+                                <span>
+                                  {editingSets.has(exercise.id) ? 'Done editing' : 'Edit sets'}
+                                </span>
+                              </Button>
+                            </div>
+                            <label className="inline-rest">
+                              <Timer size={15} />
+                              <span className="inline-rest-label">Between sets</span>
+                              <RestMinutesInput
+                                aria-label={`Rest minutes for ${exercise.name}`}
+                                disabled={session.status === 'paused'}
+                                seconds={exercise.restSeconds}
+                                onSecondsChange={(value) =>
+                                  void editExercise(exercise.id, (x) => ({
+                                    ...x,
+                                    restSeconds: value,
+                                  }))
+                                }
+                              />
+                              min{' '}
+                              <button
+                                className="icon-button"
+                                aria-label={`Start rest for ${exercise.name}`}
+                                onClick={() => timer.start(exercise.restSeconds, exercise.name)}
+                              >
+                                <Play size={15} />
+                              </button>
+                            </label>
+                            <label className="inline-rest">
+                              <span className="inline-rest-label">Before next exercise</span>
+                              <RestMinutesInput
+                                aria-label={`Exercise rest minutes for ${exercise.name}`}
+                                disabled={session.status === 'paused'}
+                                seconds={exercise.exerciseRestSeconds}
+                                onSecondsChange={(value) =>
+                                  void editExercise(exercise.id, (e) => ({
+                                    ...e,
+                                    exerciseRestSeconds: value,
+                                  }))
+                                }
+                              />
+                              min
+                            </label>
+                          </div>
+                        </>
+                      )}
+                    </>
+                  )}
+                </SortableExerciseCard>
+              );
+            })}
+          </div>
+        </SortableContext>
+      </DndContext>
       {session.exercises.length === 0 && (
         <Empty icon={<Dumbbell />} title="An open training day">
           You can finish this workout, or end it and add exercises to your split.

@@ -454,3 +454,72 @@ describe('PostgreSQL API lifecycle and security', () => {
     expect((await agent.get('/api/bootstrap')).status).toBe(401);
   });
 });
+
+describe('body check-ins and replacement snapshots', () => {
+  beforeAll(async () => {
+    csrf = (await post('/auth/login', { email: 'integration@example.test', password })).body
+      .csrfToken;
+  });
+  it('saves canonical weight, updates the same day, exports it and deletes it', async () => {
+    const checkIn = {
+      id: randomUUID(),
+      date: '2026-11-30',
+      weightKg: 80.125,
+      appearance: 'more-defined',
+    };
+    expect((await put('/body-check-ins', checkIn)).status).toBe(200);
+    const updated = await put('/body-check-ins', { ...checkIn, id: randomUUID(), weightKg: 81.5 });
+    expect(updated.body.id).toBe(checkIn.id);
+    expect(updated.body.weightKg).toBe(81.5);
+    const boot = (await agent.get('/api/bootstrap')).body;
+    expect(boot.bodyCheckIns).toEqual([{ ...checkIn, weightKg: 81.5 }]);
+    const backup = {
+      format: 'gym-with-jj',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      ...boot,
+    };
+    expect((await post('/backups/import', backup)).status).toBe(200);
+    expect(await db.bodyCheckIn.count()).toBe(1);
+    expect((await put('/body-check-ins', { ...checkIn, date: '2026-02-31' })).status).toBe(400);
+    expect((await put('/body-check-ins', { ...checkIn, date: '2099-01-01' })).status).toBe(400);
+    expect(
+      (
+        await request(app)
+          .put('/api/body-check-ins')
+          .set('Origin', 'http://localhost:5173')
+          .send(checkIn)
+      ).status,
+    ).toBe(401);
+    expect((await remove(`/body-check-ins/${checkIn.id}`)).status).toBe(204);
+    expect((await agent.get('/api/bootstrap')).body.bodyCheckIns).toEqual([]);
+  });
+  it('round-trips renamed exercises, alternative identities and reordered snapshots', async () => {
+    const seed = seedData();
+    const workout = newSession(seed.split, seed.split.days[0]!, seed.exercises, [], 'kg');
+    const original = workout.exercises[0]!;
+    original.plannedName = original.name;
+    original.name = 'A different chest machine';
+    original.exerciseId = randomUUID();
+    workout.exercises.reverse();
+    workout.status = 'completed';
+    workout.finishedAt = new Date().toISOString();
+    const saved = await post('/sessions/sync', {
+      session: workout,
+      baseVersion: 0,
+      mutationId: randomUUID(),
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.body.exercises.at(-1)).toMatchObject({
+      name: original.name,
+      plannedName: original.plannedName,
+      exerciseId: original.exerciseId,
+    });
+    expect(saved.body.exercises.map((entry: { id: string }) => entry.id)).toEqual(
+      workout.exercises.map((entry) => entry.id),
+    );
+    expect((await remove(`/sessions/${workout.id}`, { version: saved.body.version })).status).toBe(
+      204,
+    );
+  });
+});

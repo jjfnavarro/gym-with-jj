@@ -1,5 +1,7 @@
 # Background rest alerts
 
+December update: foreground audio plays once only when an active rest reaches zero. Reopening an expired rest stays quiet. Opening or focusing an idle app no longer cancels an independently scheduled ten-second test notification. Timer pause, skip, replacement and explicit clearing still update or cancel the server deadline.
+
 Added 14 November 2026, Asia/Manila.
 
 ## Enable on iPhone

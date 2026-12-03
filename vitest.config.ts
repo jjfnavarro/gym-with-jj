@@ -6,6 +6,7 @@ export default defineConfig({
       'tests/ui.test.tsx',
       'tests/server.test.ts',
       'tests/push-worker.test.ts',
+      'tests/practical.test.ts',
     ],
     environment: 'node',
     testTimeout: 10000,

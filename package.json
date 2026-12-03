@@ -13,6 +13,9 @@
   "dependencies": {
     "prisma": "7.10.1"
   },
+  "overrides": {
+    "effect": "3.22.1"
+  },
   "scripts": {
     "dev": "concurrently -k -n api,web \"npm run dev -w @gym/api\" \"npm run dev -w @gym/web\"",
     "build": "npm run db:generate && npm run typecheck && npm run build -w @gym/web && npm run build -w @gym/api",

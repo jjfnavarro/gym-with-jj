@@ -34,6 +34,7 @@ type TimerContext = {
   clear: () => void;
   unlock: () => void;
   testSound: () => Promise<boolean>;
+  updateNextExercise: (next: { id: string; name: string } | null) => void;
 };
 const Context = createContext<TimerContext | null>(null);
 export const useTimer = () => {
@@ -80,16 +81,26 @@ export function TimerProvider({ children }: { children: ReactNode }) {
   const [timer, setTimer] = useState<TimerState | null>(() => {
     try {
       const saved = timerSchema.safeParse(JSON.parse(localStorage.getItem('jj-timer') ?? 'null'));
-      return saved.success ? saved.data : null;
+      return saved.success &&
+        !saved.data.done &&
+        (saved.data.endAt === null || saved.data.endAt > Date.now())
+        ? saved.data
+        : null;
     } catch {
       return null;
     }
   });
   const [now, setNow] = useState(Date.now());
   const [expanded, setExpanded] = useState(false);
+  const [alarmOpen, setAlarmOpen] = useState(false);
+  const alarmDeadline = useRef<number | null>(null);
+  const timerSnapshot = useRef(timer);
+  timerSnapshot.current = timer;
+  const wasHidden = useRef(document.visibilityState !== 'visible');
   const [pushVersion, setPushVersion] = useState(0);
   const [pushState, setPushState] = useState<'off' | 'saving' | 'ready' | 'error'>('off');
   const previousPushDeadline = useRef(timer?.endAt);
+  const previousPushTimer = useRef(timer !== null);
   const activeSessionId = rows.find((row) => ['active', 'paused'].includes(row.data.status))?.id;
   useEffect(() => {
     const update = () => setPushVersion((value) => value + 1);
@@ -110,6 +121,9 @@ export function TimerProvider({ children }: { children: ReactNode }) {
     // second one for a rest that has already ended.
     const previousDeadline = previousPushDeadline.current;
     previousPushDeadline.current = timer?.endAt;
+    const hadTimer = previousPushTimer.current;
+    previousPushTimer.current = timer !== null;
+    if (!timer && !hadTimer) return; // Opening the app must not cancel an independent test alert.
     if (
       timer?.done ||
       (timer?.endAt != null && timer.endAt <= Date.now() && timer.endAt === previousDeadline)
@@ -164,6 +178,7 @@ export function TimerProvider({ children }: { children: ReactNode }) {
   ]);
   const dismissAlarm = () => {
     alertSound.stop();
+    setAlarmOpen(false);
     setTimer(null);
   };
   const timerElement = useRef<HTMLElement | null>(null);
@@ -185,6 +200,18 @@ export function TimerProvider({ children }: { children: ReactNode }) {
     };
   }, [hasTimer]);
   const [alertSound] = useState(() => new TimerSound());
+  useEffect(() => {
+    if (
+      timer?.sessionId &&
+      rows.some(
+        (row) => row.id === timer.sessionId && ['completed', 'abandoned'].includes(row.data.status),
+      )
+    ) {
+      alertSound.stop();
+      setAlarmOpen(false);
+      setTimer(null);
+    }
+  }, [timer?.sessionId, rows, alertSound]);
   const [soundReady, setSoundReady] = useState(false);
   const unlock = useCallback(() => {
     if (data.settings.sound)
@@ -207,20 +234,11 @@ export function TimerProvider({ children }: { children: ReactNode }) {
     [alertSound, notice],
   );
   useEffect(() => {
-    // Also restore playback permission after a page reload or Safari interruption.
-    document.addEventListener('click', unlock);
-    document.addEventListener('keydown', unlock);
-    return () => {
-      document.removeEventListener('click', unlock);
-      document.removeEventListener('keydown', unlock);
-    };
-  }, [unlock]);
-  useEffect(() => {
     if (!data.settings.sound) alertSound.stop();
   }, [alertSound, data.settings.sound]);
   useEffect(() => () => alertSound.stop(), [alertSound]);
   useEffect(() => {
-    if (timer) localStorage.setItem('jj-timer', JSON.stringify(timer));
+    if (timer && !timer.done) localStorage.setItem('jj-timer', JSON.stringify(timer));
     else localStorage.removeItem('jj-timer');
   }, [timer]);
   useEffect(() => {
@@ -230,7 +248,15 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       alertSound.stop();
       try {
         const parsed = timerSchema.safeParse(JSON.parse(event.newValue ?? 'null'));
-        setTimer(parsed.success ? parsed.data : null);
+        const old = timerSchema.safeParse(JSON.parse(event.oldValue ?? 'null'));
+        setAlarmOpen(false);
+        if (
+          !parsed.success &&
+          old.success &&
+          (old.data.done || (old.data.endAt !== null && old.data.endAt <= Date.now()))
+        ) {
+          setTimer({ ...old.data, done: true, endAt: null, remainingMs: 0 });
+        } else setTimer(parsed.success ? parsed.data : null);
       } catch {
         setTimer(null);
       }
@@ -239,24 +265,47 @@ export function TimerProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('storage', changed);
   }, [alertSound]);
   useEffect(() => {
-    const update = () => setNow(Date.now());
+    const update = () => {
+      setNow(Date.now());
+      if (document.visibilityState !== 'visible') {
+        wasHidden.current = true;
+        alertSound.stop();
+        setAlarmOpen(false);
+      } else if (wasHidden.current) {
+        wasHidden.current = false;
+        const current = timerSnapshot.current;
+        if (current?.endAt != null && current.endAt <= Date.now()) {
+          alarmDeadline.current = current.endAt;
+          setTimer({ ...current, done: true, endAt: null, remainingMs: 0 });
+          setAlarmOpen(false);
+        }
+      }
+    };
     const t = setInterval(update, 250);
     document.addEventListener('visibilitychange', update);
+    window.addEventListener('pageshow', update);
     return () => {
       clearInterval(t);
       document.removeEventListener('visibilitychange', update);
+      window.removeEventListener('pageshow', update);
     };
-  }, []);
+  }, [alertSound]);
   const remaining = timer ? timerRemaining(timer, now) : 0;
   useEffect(() => {
     if (!timer || timer.done || timer.endAt === null || remaining > 0) return;
     setTimer((t) => (t ? { ...t, done: true, endAt: null, remainingMs: 0 } : null));
+    // Only a timer crossing zero in the foreground may sound. Rest that elapsed
+    // while suspended is handled by push; reopening must stay quiet.
+    if (document.visibilityState !== 'visible' || Date.now() - timer.endAt > 1500) return;
+    if (alarmDeadline.current === timer.endAt) return;
+    alarmDeadline.current = timer.endAt;
     const alertId = String(timer.endAt);
     if (localStorage.getItem('jj-timer-alert') === alertId) return;
     localStorage.setItem('jj-timer-alert', alertId);
+    setAlarmOpen(true);
     // One unsupported channel must never prevent the other alert from firing.
     if (data.settings.vibration) vibrateAlert();
-    if (data.settings.sound) void playSound(true);
+    if (data.settings.sound) void playSound(false);
   }, [remaining, timer, data.settings, playSound, notice]);
   const adjust = (delta: number) =>
     setTimer((t) => {
@@ -275,22 +324,40 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       value={{
         start: (seconds, name, kind = 'set', nextExerciseId = null) => {
           alertSound.stop();
+          if (seconds <= 0) {
+            setAlarmOpen(false);
+            setTimer(null);
+            return;
+          }
           unlock();
+          setAlarmOpen(false);
           setNow(Date.now());
-          setTimer(startTimer(seconds, name, Date.now(), kind, nextExerciseId));
+          setTimer({
+            ...startTimer(seconds, name, Date.now(), kind, nextExerciseId),
+            sessionId: activeSessionId ?? null,
+          });
           setExpanded(false);
         },
         clear: () => {
           alertSound.stop();
+          setAlarmOpen(false);
           setTimer(null);
         },
         unlock,
         testSound: () => playSound(),
+        updateNextExercise: (next) =>
+          setTimer((current) =>
+            current?.kind === 'exercise' && !current.done
+              ? next
+                ? { ...current, exerciseName: next.name, nextExerciseId: next.id }
+                : null
+              : current,
+          ),
       }}
     >
       {children}
       <Dialog
-        open={Boolean(timer?.done)}
+        open={alarmOpen && Boolean(timer?.done)}
         onOpenChange={(open) => {
           if (!open) dismissAlarm();
         }}
@@ -307,7 +374,7 @@ export function TimerProvider({ children }: { children: ReactNode }) {
         </div>
         <p className="timer-alarm-exercise">{timer?.exerciseName}</p>
         {data.settings.sound && !soundReady && (
-          <Button variant="secondary" onClick={() => void playSound(true)}>
+          <Button variant="secondary" onClick={() => void playSound(false)}>
             Play sound
           </Button>
         )}
@@ -410,7 +477,10 @@ export function TimerProvider({ children }: { children: ReactNode }) {
             </p>
           )}
           {data.settings.sound && !soundReady && (
-            <button className="timer-audio-recovery" onClick={() => void playSound()}>
+            <button
+              className="timer-audio-recovery"
+              onClick={() => (timer.done ? void playSound(false) : unlock())}
+            >
               {timer.done ? 'Play sound' : 'Enable timer sound'}
             </button>
           )}
@@ -451,15 +521,16 @@ export function TimerProvider({ children }: { children: ReactNode }) {
                     unlock();
                     const s = Math.round(Number(e.target.value) * 60);
                     setNow(Date.now());
-                    setTimer(
-                      startTimer(
+                    setTimer({
+                      ...startTimer(
                         s,
                         timer.exerciseName,
                         Date.now(),
                         timer.kind,
                         timer.nextExerciseId,
                       ),
-                    );
+                      sessionId: timer.sessionId ?? activeSessionId ?? null,
+                    });
                   }}
                 >
                   {[...new Set([30, 45, 60, 90, 120, 180, Math.round(timer.durationMs / 1000)])]

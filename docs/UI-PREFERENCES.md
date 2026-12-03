@@ -1,5 +1,15 @@
 # Mobile UI and rest preferences
 
+## Practical workout update — 2 December 2026
+
+- Live cards show an editable alternative below the title. Use alternative swaps the current workout's movement; Edit sets exposes its name, alternative, equipment and load tracking. Changes apply to the session, preserving the original planned name. Changing movements resets unlogged load for review. Undo already logged sets before renaming or substituting so results cannot be mislabeled.
+- Drag the grip beside a title to reorder cards; keyboard Space, arrows and Space are also supported. Completing the first working set of a later movement automatically moves it above untouched cards. Set IDs, load, completion and saved order are retained.
+- History has a separate delete control on each row and in workout details. Confirmation synchronizes pending changes first and uses the current server version. Sync acknowledgements no longer remount the confirmation.
+- Progress compares the latest two completed workouts per movement and setup. External loads use estimated 1RM from 1–12 rep sets; bodyweight compares reps, assistance reverses load direction, and conflicting load/rep changes show Mixed result. Warm-ups, skipped exercises and unfinished workouts are excluded. Missing data appears as chart gaps.
+- Weekly check-ins store dated weight and optional physique observations. The app shows weekly averages, direction and whether a check-in is due this week. kg/lb conversion preserves canonical kg storage. Check-ins are included in JSON backup/import. Saving and deleting check-ins require a connection; cached progress remains readable offline.
+
+Migration `202612020001_body_checkins_exercise_names` adds a body-check-in table and planned exercise names without rewriting existing results. Old backups and cached sessions remain compatible. Alternative defaults are editable movement suggestions; the [ACE exercise library](https://www.acefitness.org/resources/everyone/exercise-library/) was consulted when reviewing movement names.
+
 For the subsequent Safari sound fix and browser-specific vibration availability, see [TIMER-ALERTS.md](TIMER-ALERTS.md).
 
 Updated 12 November 2026, Asia/Manila. This pass follows the owner's preference for a simpler phone interface and retains the GYM WITH JJ logo.
